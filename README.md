@@ -1,168 +1,129 @@
 # ContrastFlow
 
-Code for **Improving Generalist Policies via Contrastive Flow at Test-Time**. This repository implements ContrastFlow
-for the π0.5 vision-language-action policy and the Cosmos3 world action model on LIBERO-PRO Swap and RoboLab-120.
+Code for **Improving Generalist Policies via Contrastive Flow at Test-Time**.
 
-ContrastFlow needs no training. For π0.5, each guided step computes two velocities. The first uses the real images (v+).
-The second withholds the image tokens that receive the most attention from the instruction (v−). ContrastFlow integrates
-the action flow using their difference. On LIBERO-PRO the update is
+ContrastFlow is a training-free, test-time guidance method for flow-matching robot policies. This repository implements it for
+two policy families and evaluates both on two simulation benchmarks, RoboLab-120 and LIBERO-PRO Swap:
+
+- **π0.5**, a vision-language-action model: a PaliGemma vision-language tower with a flow-matching action expert.
+- **Cosmos3**, a world action model: a DiT that jointly denoises future video frames and robot actions.
+
+A generalist policy's text-to-vision attention already finds the image regions the instruction refers to, but its actions often
+follow the behavior learned in the training scenes instead. ContrastFlow masks the most-attended visual tokens to get a second,
+weaker prediction v− from the same frozen policy, and guides the flow with the contrast to the real prediction v+:
 
 ```
 v = v+ + ω (v+ − v−)
 ```
 
-## Main paper results
+It needs no training and no auxiliary models. The instruction is the same in both predictions, so ContrastFlow also composes with
+the instruction classifier-free guidance that Cosmos3's sampler already applies.
 
-Table 1 reports the following overall success rates for the two simulation benchmarks.
+## Results
 
-| Benchmark | Checkpoint | Base | ContrastFlow |
-|---|---|---:|---:|
-| RoboLab-120 | π0.5-DROID | 27.1% | **33.7%** (404/1,200) |
-| RoboLab-120 | Cosmos3-Nano-Policy-DROID | 36.8% | **40.8%** (490/1,200) |
-| LIBERO-PRO Swap | π0.5-LIBERO | 26.9% | **33.1%** (662/2,000) |
-| LIBERO-PRO Swap | Cosmos3-Nano-Policy-LIBERO-All-5K | 19.1% | **23.9%** (478/2,000) |
+Success rates (%) from Table 1 of the paper. Δ is the gain in percentage points over the same policy without ContrastFlow.
 
-Counts are successful episodes out of the total evaluated. The Cosmos3 base score on RoboLab comes from NVIDIA's default-instruction benchmark. [NVIDIA technical report, Table 19](https://research.nvidia.com/labs/cosmos-lab/cosmos3/technical-report.pdf#page=68)
+**RoboLab-120**: 120 unseen tasks, 10 episodes each, default instruction.
 
-## Cosmos3
+| Policy | Method | Simple | Moderate | Complex | Overall |
+|---|---|---:|---:|---:|---:|
+| π0.5-DROID | Base | 30.6 | 27.2 | 13.5 | 27.1 |
+| | **ContrastFlow** | **35.5** | **34.4** | **25.3** | **33.7** |
+| | Δ | +4.9 | +7.2 | +11.8 | +6.6 |
+| Cosmos3-Nano-Policy-DROID | Base | 40.6 | 35.4 | 25.3 | 36.8 |
+| | **ContrastFlow** | **45.5** | **36.7** | **32.9** | **40.8** |
+| | Δ | +4.9 | +1.3 | +7.6 | +4.0 |
 
-The RoboLab sampler uses guidance strength 1 and masks 30% of the tokens in each of the three cameras. The benchmark guide covers both Cosmos3 checkpoints and shows how to run and score each benchmark. [Cosmos3 benchmark guide](benchmarks/cosmos3/README.md)
+**LIBERO-PRO Swap**: objects swap positions, 4 suites × 10 tasks × 50 episodes.
 
-## RoboLab-120
+| Policy | Method | Spatial | Object | Goal | Long | Overall |
+|---|---|---:|---:|---:|---:|---:|
+| π0.5-LIBERO | Base | 50.0 | 17.8 | 34.4 | 5.2 | 26.9 |
+| | **ContrastFlow** | **56.0** | **24.0** | **40.6** | **11.8** | **33.1** |
+| | Δ | +6.0 | +6.2 | +6.2 | +6.6 | +6.2 |
+| Cosmos3-Nano-Policy-LIBERO-All-5K | Base | 41.0 | 12.4 | 19.6 | 3.4 | 19.1 |
+| | **ContrastFlow** | **45.2** | **23.4** | **23.2** | **3.8** | **23.9** |
+| | Δ | +4.2 | +11.0 | +3.6 | +0.4 | +4.8 |
 
-RoboLab-120 evaluates 120 manipulation tasks with 10 episodes per task and the default instruction. On the full
-benchmark, π0.5-DROID succeeds in 325/1,200 episodes (27.1%) and ContrastFlow succeeds in 404/1,200 (33.7%).
-The benchmark guide shows how to start the policy server, run the simulator, and score your run. [RoboLab-120 benchmark guide](benchmarks/robolab/README.md)
+The Cosmos3 base score on RoboLab-120 is NVIDIA's default-instruction result
+([Cosmos3 technical report, Table 19](https://research.nvidia.com/labs/cosmos-lab/cosmos3/technical-report.pdf#page=68)). The
+Cosmos3 rows use NVIDIA's released sampler, which already applies classifier-free guidance to the instruction; ContrastFlow is
+added on top of it.
 
-## LIBERO-PRO
+## The two policies
 
-LIBERO-PRO swap suites (objects swap positions), 500 episodes per suite, success rate in %:
+Both implementations follow the same three steps: read the instruction's attention over the image tokens, mask the top-attended
+tokens to form v−, and guide the flow with v+ + ω (v+ − v−). They differ where the two architectures differ.
 
-| | Spatial | Object | Goal | Long | Overall |
-|---|---|---|---|---|---|
-| Base policy (π0.5) | 50.0 | 17.8 | 34.4 | 5.2 | 26.9 |
-| **ContrastFlow** | **56.0** | **24.0** | **40.6** | **11.8** | **33.1** |
-| Δ | +6.0 | +6.2 | +6.2 | +6.6 | +6.2 |
+| | π0.5 | Cosmos3 |
+|---|---|---|
+| Type | Vision-language-action model | World action model |
+| Checkpoints | π0.5-DROID (joint position), π0.5-LIBERO (openpi) | Cosmos3-Nano-Policy-DROID, Cosmos3-Nano-Policy-LIBERO-All-5K |
+| Attention | PaliGemma prefix, instruction → image tokens, layer 12, after an attention-sink filter | Reasoner, instruction → image tokens, layer 24, against a generic image-description prompt |
+| Masked prediction v− | Input embeddings of the selected image tokens set to zero | Selected cells of the observed frame set to zero |
+| What is guided | Action velocity | Video and action velocities |
+| Sampler | 10 Euler steps, the first unguided | UniPC: 4 steps (RoboLab-120), 30 steps (LIBERO-PRO) |
+| Code | [`contrastflow/guidance.py`](contrastflow/guidance.py), [`contrastflow/sinks.py`](contrastflow/sinks.py) | [`contrastflow/cosmos3/`](contrastflow/cosmos3) |
+| Setup and running | [π0.5 guide](benchmarks/pi05/README.md) | [Cosmos3 guide](benchmarks/cosmos3/README.md) |
 
-The suite results are from Table 1. [Run and score a π0.5 LIBERO-PRO evaluation](#running-libero-pro)
+Settings used in the paper (ω = guidance strength, ρ = masking ratio):
 
-### π0.5 LIBERO-PRO method
+| | RoboLab-120 | LIBERO-PRO Swap |
+|---|---|---|
+| π0.5 | ω = 1, ρ = 15 % of each camera (exterior and wrist) | ω = 2, ρ = 15 % of each camera (agent view and wrist) |
+| Cosmos3 | ω = 1, ρ = 30 % of each of the three cameras | ω = 3, ρ = 5 % (wrist view while the gripper is open, agent view while holding) |
 
-Each policy call (one action chunk) does the following:
+### π0.5
 
-1. **Attention.** Encode the prefix (two camera images and the prompt) with PaliGemma. Take the self-attention from the prompt's
-   word tokens to each camera's 16 × 16 image tokens at LLM layer 12, averaged over the 8 heads and the prompt tokens.
-2. **Sink filter** (`contrastflow/sinks.py`). Zero the fixed attention-sink positions of each camera
-   ([`register_masks/`](register_masks)), replace isolated spikes with their neighbours' mean, then apply a light 3 × 3 blur.
-3. **Evidence tokens.** Smooth each map with a 5 × 5 box filter and select the top ρ = 15 % of tokens, separately for the
-   agent-view and the wrist camera.
-4. **Masked prefix.** Encode the prefix again with the input embeddings of those tokens set to zero. The pad mask and positions are
-   unchanged.
-5. **Guided flow.** Run 10 Euler steps from Gaussian noise. The first step uses v+ only. Every later step uses
-   v = v+ + ω (v+ − v−) with ω = 2, on all 32 action dimensions. That includes the gripper and the padded dimensions, which are
-   never executed.
-6. **Execution.** Execute the first 5 actions of the chunk, then replan.
+π0.5 runs from openpi's official checkpoints, converted to PyTorch, on unmodified upstream openpi. ContrastFlow ranks the image
+tokens by the prompt's attention at PaliGemma layer 12, removes attention sinks with fixed per-camera masks
+([`register_masks/`](register_masks)), and zeroes the input embeddings of the top 15 % of tokens in each camera. The
+[π0.5 guide](benchmarks/pi05/README.md) covers installation, checkpoint conversion, the method step by step, and running and
+scoring LIBERO-PRO; the [RoboLab-120 guide](benchmarks/robolab/README.md) covers its RoboLab policy server.
 
-The π0.5 sampler implements attention selection and the guided Euler steps. [Sampler code](contrastflow/guidance.py)
+### Cosmos3
+
+Cosmos3 runs from NVIDIA's released checkpoints in NVIDIA's Cosmos Framework, with ContrastFlow inside the policy server. The
+instruction's attention comes from Reasoner layer 24 and is compared with the attention of a generic image-description prompt.
+On RoboLab-120 the query is the full instruction. On LIBERO-PRO it is the object while the gripper is open and the destination
+while it holds the object. ContrastFlow guides both the predicted video and the actions. The
+[Cosmos3 guide](benchmarks/cosmos3/README.md) covers installation, checkpoints, the policy servers for both benchmarks, the
+simulator clients and every guidance setting.
+
+## Benchmarks
+
+| Benchmark | Simulator setup | π0.5 | Cosmos3 |
+|---|---|---|---|
+| RoboLab-120 | [RoboLab-120 guide](benchmarks/robolab/README.md) (Isaac Sim 5.0) | [policy server](benchmarks/robolab/README.md#policy-server) | [policy server](benchmarks/cosmos3/README.md#policy-servers) |
+| LIBERO-PRO Swap | [LIBERO-PRO guide](benchmarks/liberopro/README.md) (scenes bundled) | [run](benchmarks/pi05/README.md#running-libero-pro) | [run](benchmarks/cosmos3/README.md#simulator-clients) |
+
+## Verification
+
+- **π0.5.** On CPU, this code and the runtime behind the paper's numbers produce the same selected tokens, velocities and
+  executed actions on all four LIBERO-PRO suites. On RoboLab-120, two synthetic observations with the same noise gave
+  bit-identical action chunks. [Parity checks](docs/PARITY.md) · [LIBERO-PRO protocol and hardware](docs/PROVENANCE.md)
+- **Cosmos3.** In a CPU comparison with the original RoboLab-120 implementation, two synthetic observations (one per gripper
+  phase) produced identical camera masks, masked model inputs and guided velocities at all four solver steps.
+  [Cosmos3 guide](benchmarks/cosmos3/README.md#guidance-settings)
 
 For more on extracting, cleaning and using attention maps of multimodal models, see our
 [AttWarp](https://github.com/dwipddalal/AttWarp) repository (attention-guided image warping for MLLMs, ICLR 2026).
 
-## LIBERO-PRO installation
-
-Tested with Python 3.11, PyTorch 2.7.1 (CUDA 12.6), transformers 4.53.2, MuJoCo 2.3.7 and robosuite 1.4.1 on Linux with NVIDIA
-GPUs. The exact package set of the paper run is in [`env/requirements-freeze.txt`](env/requirements-freeze.txt).
-
-**1. openpi** (π0.5 model code, unmodified upstream):
-
-```bash
-git clone https://github.com/Physical-Intelligence/openpi.git
-cd openpi && git checkout fdc03f527881cdfc8ae1a168ed6a20c60edbbbcc
-GIT_LFS_SKIP_SMUDGE=1 uv sync && GIT_LFS_SKIP_SMUDGE=1 uv pip install -e .
-# openpi's own PyTorch step: patch transformers with openpi's replacement files
-cp -r src/openpi/models_pytorch/transformers_replace/* .venv/lib/python3.11/site-packages/transformers/
-```
-
-**2. LIBERO-PRO** and the simulator packages, in the same environment:
-
-```bash
-git clone https://github.com/Zxy-MLlab/LIBERO-PRO.git
-cd LIBERO-PRO && git checkout 13613f0cc90e3869b157d34f7a88e7d6041cd423
-uv pip install mujoco==2.3.7 robosuite==1.4.1 bddl==1.0.1 robomimic==0.3.0 gym==0.26.2 egl-probe==1.0.2 \
-    pyopengl==3.1.9 easydict==1.13 hydra-core==1.3.2 einops==0.8.1 thop==0.1.1.post2209072238 \
-    opencv-python==4.11.0.86 future==1.0.0 matplotlib==3.10.3 imageio==2.37.0 wandb==0.19.11
-export PYTHONPATH=/path/to/LIBERO-PRO:/path/to/ContrastFlow:$PYTHONPATH
-```
-
-These are the versions of the paper run; LIBERO-PRO's own `requirements.txt` pins older ones that do not install next to openpi.
-If anything else is missing, install the pinned version from `env/requirements-freeze.txt`. The four swap suites' scene files (BDDL and
-init states) ship in [`third_party/liberopro_swap/`](third_party/liberopro_swap). They are byte-identical to the official
-LIBERO-Pro release on Hugging Face (`zhouxueyang/LIBERO-Pro`). The scripts point LIBERO at them, so nothing else needs to be
-downloaded.
-
-**3. The π0.5 LIBERO checkpoint.** We do not redistribute weights. Download the official `pi05_libero` checkpoint (public bucket,
-no account needed) and convert it to PyTorch with openpi's script:
-
-```bash
-cd openpi
-CK=$(uv run python -c "from openpi.shared import download; print(download.maybe_download('gs://openpi-assets/checkpoints/pi05_libero'))")
-uv run examples/convert_jax_model_to_pytorch.py --checkpoint_dir $CK --config_name pi05_libero \
-    --output_path ${CK}_pytorch --precision bfloat16
-cp -r $CK/assets ${CK}_pytorch/      # normalisation statistics; the converter does not copy them from this layout
-export CKPT=${CK}_pytorch
-```
-
-The conversion is exact: we re-converted the checkpoint and 811 of its 812 tensors are bit-identical to the one used in the
-paper. The exception is the action expert's `lm_head`, which the converter initialises randomly and the policy never uses.
-
-## Running LIBERO-PRO
-
-Rendering uses EGL on the GPU (`export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl`). One evaluation process runs 8 simulators of one task
-in parallel and needs about 25 GB of GPU memory.
-
-```bash
-# ContrastFlow (paper defaults: omega 2, rho 0.15, layer 12, both cameras, 10 Euler steps, replan 5, seed 7)
-python scripts/eval_liberopro.py --suite libero_spatial_swap --task_ids all --checkpoint $CKPT --out_dir runs/contrastflow
-
-# Score this ContrastFlow run
-python scripts/score.py --run runs/contrastflow
-```
-
-The suites are `libero_spatial_swap`, `libero_object_swap`, `libero_goal_swap` and `libero_10_swap` (Long). Episodes are capped at
-350 control steps, or 500 for Long. Each episode writes one JSON line to `<out_dir>/<suite>/results.jsonl`. A restarted run skips
-the trials it already has.
-
-To use the paper's process layout (the task groups in [`scripts/paper_groups.txt`](scripts/paper_groups.txt), one process each):
-
-```bash
-CKPT=$CKPT OUT=runs/contrastflow OMEGA=2 bash scripts/run_paper.sh
-```
-
-The register masks of the paper run ship in `register_masks/`. To rebuild them for another checkpoint, use
-`scripts/build_register_cache.py`, which follows the same procedure.
-
-**Faster, more parallel LIBERO evaluation.** The evaluator here runs 8 environments per process, as in the paper run. For a
-larger parallel setup (up to 50 LIBERO or LIBERO-PRO environments in one `SubprocVectorEnv` with batched policy calls), see
-our [Anchor-Align](https://github.com/dwipddalal/Anchor-Align) repository:
-[`experiments/robot/libero/run_libero_eval_batched.py`](https://github.com/dwipddalal/Anchor-Align/blob/main/experiments/robot/libero/run_libero_eval_batched.py)
-and [`experiments/robot/libero_pro/run_libero_pro_eval.py`](https://github.com/dwipddalal/Anchor-Align/blob/main/experiments/robot/libero_pro/run_libero_pro_eval.py).
-They are written for Anchor-Align's policy, so they serve as a template for the parallel setup. A different batch size also
-changes how the noise stream is split across episodes, so individual outcomes will differ from the paper run.
-
-CPU checks on all four π0.5 LIBERO-PRO suites produced the same selected tokens, velocities and executed actions as the paper runtime. [Parity checks](docs/PARITY.md) · [Evaluation protocol and hardware](docs/PROVENANCE.md)
-
 ## Repository layout
 
 ```
-contrastflow/        guidance.py (attention, evidence tokens, masked prefix, guided flow), sinks.py (sink filter),
-                     policy.py (openpi loading, observation and action conversion), libero_env.py (LIBERO-PRO setup)
-scripts/             eval_liberopro.py, score.py, run_paper.sh, paper_groups.txt, build_register_cache.py
-register_masks/      attention-sink positions per suite and camera (from the paper run)
-third_party/         LIBERO-PRO swap scene files (MIT, from the official release)
-benchmarks/robolab/  RoboLab-120 task list, DROID policy server, simulator runner, and scorer
-benchmarks/cosmos3/  Cosmos3 policy servers, LIBERO-PRO runner and scorer
-env/                 exact package versions of the paper run
-docs/                PARITY.md, PROVENANCE.md
+contrastflow/            π0.5: guidance.py (attention, evidence tokens, masked prefix, guided flow), sinks.py (sink filter),
+                         policy.py (openpi loading, observation and action conversion), libero_env.py (LIBERO-PRO setup)
+contrastflow/cosmos3/    Cosmos3: evidence.py (attention and evidence), masks.py (mask selection), guidance.py (velocity update)
+benchmarks/pi05/         π0.5 guide
+benchmarks/cosmos3/      Cosmos3 guide, policy servers, LIBERO-PRO runner and scorer
+benchmarks/robolab/      RoboLab-120 guide, task list, π0.5 policy server, simulator runner and scorer for both policies
+benchmarks/liberopro/    LIBERO-PRO Swap guide (simulator setup)
+scripts/                 π0.5 LIBERO-PRO evaluation and scoring, cache builder
+register_masks/          π0.5 attention-sink positions per benchmark and camera (from the paper runs)
+third_party/             LIBERO-PRO swap scene files (MIT, from the official release)
+env/                     exact package versions of the π0.5 LIBERO-PRO run
+docs/                    PARITY.md, PROVENANCE.md
 ```
 
 ## Citation
@@ -178,7 +139,7 @@ docs/                PARITY.md, PROVENANCE.md
 
 ## Related work
 
-The parallel LIBERO evaluation and the attention-map tools mentioned above come from these papers:
+The parallel LIBERO evaluation and the attention-map tools mentioned in the guides come from these papers:
 
 ```bibtex
 @article{dalal2026anchoralign,
@@ -201,10 +162,11 @@ The parallel LIBERO evaluation and the attention-map tools mentioned above come 
 ## License
 
 The code in this repository is released under the [MIT License](LICENSE). The LIBERO-PRO scene files in `third_party/` keep
-their own MIT license, and the π0.5 weights (not included) are subject to their own terms.
+their own MIT license. The π0.5 and Cosmos3 weights (not included) are subject to their own terms.
 
 ## Acknowledgements
 
-This code builds on [openpi](https://github.com/Physical-Intelligence/openpi) (π0.5 model and weights),
-[LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) and [LIBERO-PRO](https://github.com/Zxy-MLlab/LIBERO-PRO). The π0.5
-weights are subject to their own license terms.
+This code builds on [openpi](https://github.com/Physical-Intelligence/openpi) (π0.5 model and weights), NVIDIA's
+[Cosmos Framework](https://github.com/NVIDIA/cosmos-framework) (Cosmos3 model and weights),
+[RoboLab](https://github.com/NVlabs/RoboLab), [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) and
+[LIBERO-PRO](https://github.com/Zxy-MLlab/LIBERO-PRO).

@@ -1,4 +1,4 @@
-# Provenance of the LIBERO-PRO results
+# π0.5 LIBERO-PRO: provenance of the results
 
 The paired π0.5 evaluation covered 2,000 episodes (4 suites × 10 tasks × 50 trials) per policy.
 

@@ -1,4 +1,4 @@
-# Parity with the paper runtime
+# π0.5 LIBERO-PRO: parity with the paper runtime
 
 The numbers in the paper come from our original research runtime, a single large evaluator with many ablation modes. This
 repository re-implements only the configuration of the paper's LIBERO-PRO row. We checked that the two compute the same thing,

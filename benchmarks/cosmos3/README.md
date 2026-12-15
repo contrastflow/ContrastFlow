@@ -51,7 +51,7 @@ On every RoboLab step, the client checks each robot’s seven arm joints and gri
 
 The runner reads each task’s batch sizes from the task list and includes the batch offset when calculating each episode’s noise seed. For 103 tasks it runs a batch of two followed by a batch of eight. For the other 17 tasks it runs five batches of two. It collects all ten episode slots per task in a single benchmark result file. [Task list](../robolab/tasks.csv)
 
-For LIBERO, install LIBERO-PRO and its simulator dependencies and run the client from the ContrastFlow root. The client uses the bundled swap scenes, rotates both camera images by 180 degrees, waits ten settling steps and executes sixteen actions per replan. It converts the predicted 6D rotation to a rotation vector and thresholds the gripper command. Each suite has its own result file. Completed trials are reused when the command resumes. [LIBERO-PRO setup](../../README.md) · [Bundled swap scenes](../../third_party/liberopro_swap/README.md)
+For LIBERO, install LIBERO-PRO and its simulator dependencies and run the client from the ContrastFlow root. The client uses the bundled swap scenes, rotates both camera images by 180 degrees, waits ten settling steps and executes sixteen actions per replan. It converts the predicted 6D rotation to a rotation vector and thresholds the gripper command. Each suite has its own result file. Completed trials are reused when the command resumes. [LIBERO-PRO setup](../liberopro/README.md) · [Bundled swap scenes](../../third_party/liberopro_swap/README.md)
 
 ```bash
 python -m benchmarks.cosmos3.run_liberopro --suite libero_spatial_swap --output runs/cosmos3-libero

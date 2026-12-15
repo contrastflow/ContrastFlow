@@ -7,14 +7,18 @@ signal. The overall score is the percentage of successful episodes across all 1,
 | Policy | Simple (640) | Moderate (390) | Complex (170) | Overall (1,200) |
 |---|---:|---:|---:|---:|
 | Base π0.5-DROID | 30.6% | 27.2% | 13.5% | 27.1% |
-| ContrastFlow | 35.5% | 34.4% | 25.3% | 33.7% |
+| ContrastFlow (π0.5) | **35.5%** | **34.4%** | **25.3%** | **33.7%** |
+| Base Cosmos3-Nano-Policy-DROID | 40.6% | 35.4% | 25.3% | 36.8% |
+| ContrastFlow (Cosmos3) | **45.5%** | **36.7%** | **32.9%** | **40.8%** |
 
-These π0.5 success rates are from Table 1. The Cosmos3 guide gives the corresponding rates and checkpoint. [Cosmos3 benchmark guide](../cosmos3/README.md)
+These success rates are from Table 1. The Cosmos3 base rates are NVIDIA's default-instruction results. [NVIDIA technical report, Table 19](https://research.nvidia.com/labs/cosmos-lab/cosmos3/technical-report.pdf#page=68)
+
+The π0.5 policy server is below. The Cosmos3 policy server is in the [Cosmos3 guide](../cosmos3/README.md#policy-servers); the simulator runner and scorer below serve both policies.
 
 ## Policy server
 
 Use the Python 3.11 OpenPI environment and the pinned upstream revision in step 1 of the
-[installation guide](../../README.md#libero-pro-installation). Set `CF_ROOT` to the absolute path to this ContrastFlow
+[π0.5 guide](../pi05/README.md#install-openpi). Set `CF_ROOT` to the absolute path to this ContrastFlow
 checkout. From the OpenPI checkout, download RoboLab's π0.5-DROID joint-position checkpoint and convert it to PyTorch.
 The converter uses the π0.5-DROID architecture. The server applies the joint-position output transform.
 
