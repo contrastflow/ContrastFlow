@@ -19,6 +19,45 @@ v = v+ + ω (v+ − v−)
 It needs no training and no auxiliary models. The instruction is the same in both predictions, so ContrastFlow also composes with
 the instruction classifier-free guidance that Cosmos3's sampler already applies.
 
+With just a few lines of changes in the code, ContrastFlow substantially improves the visual grounding of these policies. 
+
+**π0.5** (openpi's `sample_actions`)
+
+```diff
+ def sample_actions(self, device, observation, noise=None, num_steps=10):
+     prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(images, img_masks, lang_tokens, lang_masks)
+-    _, past_key_values = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs, None], ...)
++    _, past_key_values, attn = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs, None], ..., output_attentions=True)
++    keep = select_evidence(attn, layer=12, rho=0.15)              # instruction -> image attention
++    _, past_key_values_neg = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs * keep, None], ...)
+     x_t = noise
+     while time >= -dt / 2:
+         v_t = self.denoise_step(state, prefix_pad_masks, past_key_values, x_t, expanded_time)
++        v_neg = self.denoise_step(state, prefix_pad_masks, past_key_values_neg, x_t, expanded_time)  # evidence removed
++        v_t = v_t + omega * (v_t - v_neg)                         # ContrastFlow
+         x_t = x_t + dt * v_t
+         time += dt
+     return x_t
+```
+
+**Cosmos3** (NVIDIA's `generate_samples_from_batch`)
+
+```diff
+ def generate_samples_from_batch(self, data_batch, guidance, num_steps, ...):
++    evidence = self.reasoner.observe(observation, ai_caption, task)  # instruction -> image attention, layer 24
++    mask = latent_mask(evidence.maps, ...)
+     for timestep in sampler.timesteps:
+         cond_v = self._get_velocity(noise_x=noise_x, text_tokens=cond_tokens, timestep=timestep, ...)
+         uncond_v = self._get_velocity(noise_x=noise_x, text_tokens=uncond_tokens, timestep=timestep, ...)
+         v_pred = uncond_v + guidance * (cond_v - uncond_v)          # instruction CFG, as released
++        masked_state = noise_x.masked_fill(mask, 0)                  # evidence removed
++        cf = self._get_velocity(noise_x=masked_state, text_tokens=cond_tokens, timestep=timestep, ...)
++        v_pred = v_pred + omega * (cond_v - cf)                      # ContrastFlow
+         noise_x = sampler.step(v_pred, timestep, noise_x)
+     return noise_x
+```
+
+
 ## Results
 
 Success rates (%) from Table 1 of the paper. Δ is the gain in percentage points over the same policy without ContrastFlow.
@@ -90,45 +129,6 @@ while it holds the object. ContrastFlow guides both the predicted video and the 
 [Cosmos3 guide](benchmarks/cosmos3/README.md) covers installation, checkpoints, the policy servers for both benchmarks, the
 simulator clients and every guidance setting.
 
-## The change in code
-
-With just a few lines of changes in the code, ContrastFlow substantially improves the visual grounding of these policies. 
-
-**π0.5** (openpi's `sample_actions`)
-
-```diff
- def sample_actions(self, device, observation, noise=None, num_steps=10):
-     prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(images, img_masks, lang_tokens, lang_masks)
--    _, past_key_values = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs, None], ...)
-+    _, past_key_values, attn = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs, None], ..., output_attentions=True)
-+    keep = select_evidence(attn, layer=12, rho=0.15)              # instruction -> image attention
-+    _, past_key_values_neg = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs * keep, None], ...)
-     x_t = noise
-     while time >= -dt / 2:
-         v_t = self.denoise_step(state, prefix_pad_masks, past_key_values, x_t, expanded_time)
-+        v_neg = self.denoise_step(state, prefix_pad_masks, past_key_values_neg, x_t, expanded_time)  # evidence removed
-+        v_t = v_t + omega * (v_t - v_neg)                         # ContrastFlow
-         x_t = x_t + dt * v_t
-         time += dt
-     return x_t
-```
-
-**Cosmos3** (NVIDIA's `generate_samples_from_batch`)
-
-```diff
- def generate_samples_from_batch(self, data_batch, guidance, num_steps, ...):
-+    evidence = self.reasoner.observe(observation, ai_caption, task)  # instruction -> image attention, layer 24
-+    mask = latent_mask(evidence.maps, ...)
-     for timestep in sampler.timesteps:
-         cond_v = self._get_velocity(noise_x=noise_x, text_tokens=cond_tokens, timestep=timestep, ...)
-         uncond_v = self._get_velocity(noise_x=noise_x, text_tokens=uncond_tokens, timestep=timestep, ...)
-         v_pred = uncond_v + guidance * (cond_v - uncond_v)          # instruction CFG, as released
-+        masked_state = noise_x.masked_fill(mask, 0)                  # evidence removed
-+        cf = self._get_velocity(noise_x=masked_state, text_tokens=cond_tokens, timestep=timestep, ...)
-+        v_pred = v_pred + omega * (cond_v - cf)                      # ContrastFlow
-         noise_x = sampler.step(v_pred, timestep, noise_x)
-     return noise_x
-```
 
 ## Benchmarks
 
