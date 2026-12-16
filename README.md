@@ -92,9 +92,7 @@ simulator clients and every guidance setting.
 
 ## The change in code
 
-ContrastFlow adds a few lines to each policy's sampler and changes nothing else. The diffs below are schematic, with names
-simplified. Full implementations: π0.5 in [`contrastflow/guidance.py`](contrastflow/guidance.py), Cosmos3 in
-[`contrastflow/cosmos3/`](contrastflow/cosmos3).
+With just a few lines of changes in the code, ContrastFlow substantially improves the visual grounding of these policies. 
 
 **π0.5** (openpi's `sample_actions`)
 
