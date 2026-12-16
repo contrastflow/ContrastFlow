@@ -97,36 +97,37 @@ With just a few lines of changes in the code, ContrastFlow substantially improve
 **π0.5** (openpi's `sample_actions`)
 
 ```diff
- def sample_actions(self, observation, noise, num_steps=10):
-     prefix = self.embed_prefix(observation)
--    kv = self.encode_prefix(prefix)
-+    kv, attn = self.encode_prefix(prefix, output_attentions=True)
-+    evidence = top_attended(attn, rho)                    # instruction -> image attention, layer 12
-+    kv_neg = self.encode_prefix(prefix.masked_fill(evidence, 0))
-     x = noise
-     for t in timesteps:
-         v = self.denoise_step(x, t, kv)
-+        v_neg = self.denoise_step(x, t, kv_neg)           # same scene, evidence removed
-+        v = v + omega * (v - v_neg)                       # ContrastFlow
-         x = x + dt * v
-     return x
+ def sample_actions(self, device, observation, noise=None, num_steps=10):
+     prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(images, img_masks, lang_tokens, lang_masks)
+-    _, past_key_values = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs, None], ...)
++    _, past_key_values, attn = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs, None], ..., output_attentions=True)
++    keep = select_evidence(attn, layer=12, rho=0.15)              # instruction -> image attention
++    _, past_key_values_neg = self.paligemma_with_expert.forward(inputs_embeds=[prefix_embs * keep, None], ...)
+     x_t = noise
+     while time >= -dt / 2:
+         v_t = self.denoise_step(state, prefix_pad_masks, past_key_values, x_t, expanded_time)
++        v_neg = self.denoise_step(state, prefix_pad_masks, past_key_values_neg, x_t, expanded_time)  # evidence removed
++        v_t = v_t + omega * (v_t - v_neg)                         # ContrastFlow
+         x_t = x_t + dt * v_t
+         time += dt
+     return x_t
 ```
 
-**Cosmos3** (NVIDIA's Cosmos3 sampler)
+**Cosmos3** (NVIDIA's `generate_samples_from_batch`)
 
 ```diff
- def generate(self, observation, instruction, noise, num_steps):
-+    attn = self.reasoner.attention(observation, instruction)  # instruction -> image attention, layer 24
-+    evidence = top_attended(attn, rho)
-     x = noise
-     for t in timesteps:
-         v_pos = self.velocity(x, t, instruction)
-         v_unc = self.velocity(x, t, null_instruction)
-         v = v_unc + g * (v_pos - v_unc)                   # instruction CFG, as released
-+        v_neg = self.velocity(x.masked_fill(evidence, 0), t, instruction)  # same scene, evidence removed
-+        v = v + omega * (v_pos - v_neg)                   # ContrastFlow
-         x = solver.step(x, v, t)
-     return x
+ def generate_samples_from_batch(self, data_batch, guidance, num_steps, ...):
++    evidence = self.reasoner.observe(observation, ai_caption, task)  # instruction -> image attention, layer 24
++    mask = latent_mask(evidence.maps, ...)
+     for timestep in sampler.timesteps:
+         cond_v = self._get_velocity(noise_x=noise_x, text_tokens=cond_tokens, timestep=timestep, ...)
+         uncond_v = self._get_velocity(noise_x=noise_x, text_tokens=uncond_tokens, timestep=timestep, ...)
+         v_pred = uncond_v + guidance * (cond_v - uncond_v)          # instruction CFG, as released
++        masked_state = noise_x.masked_fill(mask, 0)                  # evidence removed
++        cf = self._get_velocity(noise_x=masked_state, text_tokens=cond_tokens, timestep=timestep, ...)
++        v_pred = v_pred + omega * (cond_v - cf)                      # ContrastFlow
+         noise_x = sampler.step(v_pred, timestep, noise_x)
+     return noise_x
 ```
 
 ## Benchmarks
