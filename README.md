@@ -92,115 +92,44 @@ simulator clients and every guidance setting.
 
 ## The change in code
 
-ContrastFlow only changes how each policy samples its actions. For both policies, the core is a second prediction with the
-attended evidence deleted and one line that combines the two velocities. The blocks below are condensed for reading. The
-released implementations add the benchmark details listed under each block.
+ContrastFlow adds a few lines to each policy's sampler and changes nothing else. The diffs below are schematic, with names
+simplified. Full implementations: π0.5 in [`contrastflow/guidance.py`](contrastflow/guidance.py), Cosmos3 in
+[`contrastflow/cosmos3/`](contrastflow/cosmos3).
 
-**π0.5.** Diff against openpi's sampler, `PI0Pytorch.sample_actions` ([upstream source](https://github.com/Physical-Intelligence/openpi/blob/fdc03f527881cdfc8ae1a168ed6a20c60edbbbcc/src/openpi/models_pytorch/pi0_pytorch.py#L377-L420)): the prefix pass also
-returns its attention, a second prefix pass zeroes the selected tokens, and every denoising step after the first adds the
-contrast. It adds 18 lines and replaces 8.
+**π0.5** (openpi's `sample_actions`)
 
 ```diff
---- a/src/openpi/models_pytorch/pi0_pytorch.py
-+++ b/src/openpi/models_pytorch/pi0_pytorch.py
-@@ -374,7 +374,7 @@
-         return F.mse_loss(u_t, v_t, reduction="none")
- 
-     @torch.no_grad()
--    def sample_actions(self, device, observation, noise=None, num_steps=10) -> Tensor:
-+    def sample_actions(self, device, observation, noise=None, num_steps=10, omega=2.0) -> Tensor:
-         """Do a full inference forward and compute the action (batch_size x num_steps x num_motors)"""
-         bsize = observation.state.shape[0]
-         if noise is None:
-@@ -391,14 +391,21 @@
-         prefix_att_2d_masks_4d = self._prepare_attention_masks_4d(prefix_att_2d_masks)
-         self.paligemma_with_expert.paligemma.language_model.config._attn_implementation = "eager"  # noqa: SLF001
- 
--        _, past_key_values = self.paligemma_with_expert.forward(
--            attention_mask=prefix_att_2d_masks_4d,
--            position_ids=prefix_position_ids,
--            past_key_values=None,
--            inputs_embeds=[prefix_embs, None],
--            use_cache=True,
--        )
-+        def encode(embs, output_attentions=False):
-+            return self.paligemma_with_expert.paligemma.language_model.forward(
-+                inputs_embeds=embs,
-+                attention_mask=prefix_att_2d_masks_4d,
-+                position_ids=prefix_position_ids,
-+                past_key_values=None,
-+                use_cache=True,
-+                output_attentions=output_attentions,
-+            )
- 
-+        out = encode(prefix_embs, output_attentions=True)  # the usual prefix pass, also returning attention
-+        past_key_values = out.past_key_values
-+        keep = select_evidence(out.attentions, observation)  # False on the top-attended image tokens
-+        neg_past_key_values = encode(prefix_embs.masked_fill(~keep[..., None], 0.0)).past_key_values
-+
-         dt = -1.0 / num_steps
-         dt = torch.tensor(dt, dtype=torch.float32, device=device)
- 
-@@ -413,6 +420,9 @@
-                 x_t,
-                 expanded_time,
-             )
-+            if time < 1.0:  # every step after the first
-+                v_neg = self.denoise_step(state, prefix_pad_masks, neg_past_key_values, x_t, expanded_time)
-+                v_t = v_t + omega * (v_t - v_neg)
- 
-             # Euler step - use new tensor assignment instead of in-place operation
-             x_t = x_t + dt * v_t
+ def sample_actions(self, observation, noise, num_steps=10):
+     prefix = self.embed_prefix(observation)
+-    kv = self.encode_prefix(prefix)
++    kv, attn = self.encode_prefix(prefix, output_attentions=True)
++    evidence = top_attended(attn, rho)                    # instruction -> image attention, layer 12
++    kv_neg = self.encode_prefix(prefix.masked_fill(evidence, 0))
+     x = noise
+     for t in timesteps:
+         v = self.denoise_step(x, t, kv)
++        v_neg = self.denoise_step(x, t, kv_neg)           # same scene, evidence removed
++        v = v + omega * (v - v_neg)                       # ContrastFlow
+         x = x + dt * v
+     return x
 ```
 
-`select_evidence` stands for the token selection in [`contrastflow/guidance.py`](contrastflow/guidance.py): the prompt's
-attention to each camera at layer 12, cleaned of attention sinks ([`contrastflow/sinks.py`](contrastflow/sinks.py)), keeping
-the top 15 % of each camera's tokens. On RoboLab-120, ω = 1 and v− is first rescaled by ⟨v+, v−⟩ / ‖v−‖² over the chunk.
-
-**Cosmos3.** NVIDIA's sampler already calls an optional hook on the conditional velocity at every solver step
-(`velocity_postprocess_builder`, [upstream source](https://github.com/NVIDIA/cosmos-framework/blob/cf5d68c00d97ccd2480a2320ed652b92dec63102/cosmos_framework/model/generator/omni_mot_model.py#L3956-L3971)), so no line of NVIDIA's code changes. The policy server
-passes one extra argument ([upstream source](https://github.com/NVIDIA/cosmos-framework/blob/cf5d68c00d97ccd2480a2320ed652b92dec63102/cosmos_framework/scripts/action_policy_server_robolab.py#L646-L655)):
+**Cosmos3** (NVIDIA's Cosmos3 sampler)
 
 ```diff
-             return self.model.generate_samples_from_batch(
-                 data_batch,
-                 guidance=self.cfg.guidance,
-                 ...
-                 shift=self.cfg.shift,
-+                velocity_postprocess_builder=contrastflow(evidence),
-             )
+ def generate(self, observation, instruction, noise, num_steps):
++    attn = self.reasoner.attention(observation, instruction)  # instruction -> image attention, layer 24
++    evidence = top_attended(attn, rho)
+     x = noise
+     for t in timesteps:
+         v_pos = self.velocity(x, t, instruction)
+         v_unc = self.velocity(x, t, null_instruction)
+         v = v_unc + g * (v_pos - v_unc)                   # instruction CFG, as released
++        v_neg = self.velocity(x.masked_fill(evidence, 0), t, instruction)  # same scene, evidence removed
++        v = v + omega * (v_pos - v_neg)                   # ContrastFlow
+         x = solver.step(x, v, t)
+     return x
 ```
-
-and the hook computes the masked prediction and the contrast:
-
-```python
-def contrastflow(evidence, omega=1.0):
-    def build(*, model, net, cond_tokens, sequence_plans, gen_data_clean):
-        frames = gen_data_clean.x0_tokens_vision
-        masks = [latent_mask(ev.maps, *f.shape[-2:], f.device, libero=False, holding=False)
-                 for f, ev in zip(frames, evidence)]                      # top-attended cells of each camera
-
-        def apply(v_pos, noise_x, timestep, cfg_scale):
-            masked = [x.clone() for x in noise_x]
-            for x, f, m in zip(masked, frames, masks):
-                x[: f.numel()].view_as(f)[:, :, 0, ...][..., m] = 0       # delete the evidence in the observed frame
-            v_neg = model._get_velocity(noise_x=masked, text_tokens=cond_tokens, net=net, timestep=timestep,
-                                        sequence_plans=sequence_plans, gen_data_clean=gen_data_clean,
-                                        has_noisy_actions=True)
-            return [vp + (omega / cfg_scale) * (vp - vn) for vp, vn in zip(v_pos, v_neg)]
-
-        return VelocityPostprocess(apply=apply, cfg_branches=lambda timestep: ("contrastflow",))
-
-    return build
-```
-
-NVIDIA's sampler then applies its own instruction guidance, u + g (v − u), so dividing by g makes the added term exactly
-ω (v+ − v−). `evidence` holds the Reasoner's attention maps (layer 24, compared with a generic image-description prompt;
-[`contrastflow/cosmos3/evidence.py`](contrastflow/cosmos3/evidence.py)), and `latent_mask` keeps the top 30 % of each camera
-([`contrastflow/cosmos3/masks.py`](contrastflow/cosmos3/masks.py)). The released hook,
-[`contrastflow/cosmos3/guidance.py`](contrastflow/cosmos3/guidance.py), also smooths the action part of v+ − v− along the
-chunk. On LIBERO-PRO it advances the masked sample with its own 30-step solver, leaves the gripper channel unguided, and stops
-guiding after step 22 while the gripper is open.
 
 ## Benchmarks
 
