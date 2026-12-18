@@ -1,6 +1,4 @@
-# ContrastFlow
-
-Code for **Improving Generalist Policies via Contrastive Flow at Test-Time**.
+# Improving Generalist Policies via Contrastive Flow at Test-Time
 
 ContrastFlow is a training-free, test-time guidance method for flow-matching robot policies. This repository implements it for
 two policy families and evaluates both on two simulation benchmarks, RoboLab-120 and LIBERO-PRO Swap:
